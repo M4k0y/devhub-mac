@@ -1,5 +1,9 @@
-# devhub-mac
+# Dev Hub para macOS
 
-App de Mac (WKWebView) para Dev Hub.
+Contenedor nativo de Dev Hub con WKWebView. Requiere macOS y herramientas de línea de comandos de Xcode.
 
-Se actualiza automáticamente desde mi Mac.
+```sh
+swiftc -framework Cocoa -framework WebKit main.swift -o DevHub
+```
+
+El ejecutable sirve para pruebas. El funcionamiento como app registrada para enlaces `devhub://` requiere un paquete de macOS con el esquema declarado. En la app existente, **Ver → Abrir copia local** carga `~/Desktop/DevHub.html`.
