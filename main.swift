@@ -4,7 +4,7 @@ import WebKit
 let remoteURL = URL(string: "https://m4k0y.github.io/devhub/")!
 let localCopy = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Desktop/DevHub.html")
 
-class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate {
+class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
     var window: NSWindow!
     var web: WKWebView!
     var triedLocal = false
@@ -12,6 +12,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDe
     func applicationDidFinishLaunching(_ n: Notification) {
         let cfg = WKWebViewConfiguration()
         cfg.websiteDataStore = .default()
+        cfg.userContentController.add(self, name: "cola")
+        cfg.userContentController.add(self, name: "dl")
         web = WKWebView(frame: .zero, configuration: cfg)
         web.navigationDelegate = self
         web.uiDelegate = self
@@ -30,6 +32,103 @@ class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDe
         buildMenu()
         web.load(URLRequest(url: remoteURL, cachePolicy: .reloadRevalidatingCacheData, timeoutInterval: 12))
         NSApp.activate(ignoringOtherApps: true)
+        startAria()
+        Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { _ in self.poll() }
+    }
+
+    func applicationWillTerminate(_ n: Notification) { ariaProc?.terminate() }
+
+    // ---- Gestor de descargas (aria2 propio, solo 127.0.0.1, con secreto aleatorio) ----
+    let aria = "/opt/homebrew/bin/aria2c"
+    let rpcPort = 6810
+    let secret = UUID().uuidString
+    var ariaProc: Process?
+    let dlDir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Downloads/DevHub")
+
+    func startAria() {
+        guard FileManager.default.isExecutableFile(atPath: aria) else { return }
+        try? FileManager.default.createDirectory(at: dlDir, withIntermediateDirectories: true)
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: aria)
+        p.arguments = ["--enable-rpc", "--rpc-listen-port=\(rpcPort)", "--rpc-secret=\(secret)", "--dir=\(dlDir.path)", "-c",
+                       "--max-concurrent-downloads=3", "--seed-time=0", "--file-allocation=none", "--console-log-level=error",
+                       "--summary-interval=0", "--max-connection-per-server=8", "--split=8"]
+        p.standardOutput = FileHandle.nullDevice
+        p.standardError = FileHandle.nullDevice
+        try? p.run()
+        ariaProc = p
+    }
+
+    func rpc(_ method: String, _ params: [Any], _ done: @escaping (Any?) -> Void) {
+        var req = URLRequest(url: URL(string: "http://127.0.0.1:\(rpcPort)/jsonrpc")!, timeoutInterval: 3)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        let body: [String: Any] = ["jsonrpc": "2.0", "id": "d", "method": "aria2.\(method)", "params": ["token:\(secret)"] + params]
+        req.httpBody = try? JSONSerialization.data(withJSONObject: body)
+        URLSession.shared.dataTask(with: req) { d, _, _ in
+            let j = d.flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any]
+            DispatchQueue.main.async { done(j?["result"]) }
+        }.resume()
+    }
+
+    func poll() {
+        let keys = ["gid", "status", "totalLength", "completedLength", "downloadSpeed", "uploadSpeed", "files", "bittorrent", "errorMessage", "numSeeders"]
+        var all: [[String: Any]] = []
+        rpc("tellActive", [keys]) { a in
+            all += (a as? [[String: Any]]) ?? []
+            self.rpc("tellWaiting", [0, 50, keys]) { w in
+                all += (w as? [[String: Any]]) ?? []
+                self.rpc("tellStopped", [0, 30, keys]) { st in
+                    all += (st as? [[String: Any]]) ?? []
+                    let out: [[String: Any]] = all.map { t in
+                        let files = t["files"] as? [[String: Any]]
+                        let path = (files?.first?["path"] as? String) ?? ""
+                        var name = (path as NSString).lastPathComponent
+                        if let bt = t["bittorrent"] as? [String: Any], let info = bt["info"] as? [String: Any], let n = info["name"] as? String { name = n }
+                        if name.isEmpty, let uris = files?.first?["uris"] as? [[String: Any]], let u = uris.first?["uri"] as? String { name = u }
+                        return ["gid": t["gid"] ?? "", "status": t["status"] ?? "", "total": t["totalLength"] ?? "0", "done": t["completedLength"] ?? "0",
+                                "speed": t["downloadSpeed"] ?? "0", "name": name, "err": t["errorMessage"] ?? "", "bt": t["bittorrent"] != nil]
+                    }
+                    if let d = try? JSONSerialization.data(withJSONObject: ["ok": FileManager.default.isExecutableFile(atPath: self.aria), "items": out]),
+                       let s = String(data: d, encoding: .utf8) {
+                        self.web.evaluateJavaScript("window.dlUpdate&&window.dlUpdate(\(s))", completionHandler: nil)
+                    }
+                }
+            }
+        }
+    }
+
+    func dlAction(_ b: [String: Any]) {
+        guard let a = b["a"] as? String else { return }
+        let g = (b["g"] as? String) ?? ""
+        switch a {
+        case "add":
+            guard let u = (b["u"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  ["http://", "https://", "ftp://", "magnet:?"].contains(where: { u.lowercased().hasPrefix($0) }), u.count < 4000 else { return }
+            rpc("addUri", [[u]]) { _ in }
+        case "pause": rpc("pause", [g]) { _ in }
+        case "resume": rpc("unpause", [g]) { _ in }
+        case "remove":
+            rpc("remove", [g]) { _ in self.rpc("removeDownloadResult", [g]) { _ in } }
+            rpc("removeDownloadResult", [g]) { _ in }
+        case "folder": NSWorkspace.shared.open(dlDir)
+        case "open":
+            rpc("tellStatus", [g, ["files"]]) { r in
+                if let f = ((r as? [String: Any])?["files"] as? [[String: Any]])?.first?["path"] as? String,
+                   URL(fileURLWithPath: f).standardized.path.hasPrefix(self.dlDir.path) {
+                    NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: f)])
+                }
+            }
+        default: break
+        }
+    }
+
+    func userContentController(_ c: WKUserContentController, didReceive m: WKScriptMessage) {
+        if m.name == "dl" { if let b = m.body as? [String: Any] { dlAction(b) }; return }
+        guard m.name == "cola", let s = m.body as? String, s.utf8.count < 2_000_000 else { return }
+        let dir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".devhub")
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try? s.write(to: dir.appendingPathComponent("cola.json"), atomically: true, encoding: .utf8)
     }
 
     func buildMenu() {
