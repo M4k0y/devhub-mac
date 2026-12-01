@@ -14,6 +14,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDe
         cfg.websiteDataStore = .default()
         cfg.userContentController.add(self, name: "cola")
         cfg.userContentController.add(self, name: "dl")
+        cfg.userContentController.add(self, name: "inst")
         web = WKWebView(frame: .zero, configuration: cfg)
         web.navigationDelegate = self
         web.uiDelegate = self
@@ -34,6 +35,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDe
         NSApp.activate(ignoringOtherApps: true)
         startAria()
         Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { _ in self.poll() }
+        Timer.scheduledTimer(withTimeInterval: 5.0, repeats: true) { _ in self.pushInv() }
     }
 
     func applicationWillTerminate(_ n: Notification) { ariaProc?.terminate() }
@@ -123,7 +125,59 @@ class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDe
         }
     }
 
+    var invStamp: Date?
+    func pushInv() {
+        let f = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".devhub/inventario.json")
+        guard let a = try? FileManager.default.attributesOfItem(atPath: f.path), let m = a[.modificationDate] as? Date, m != invStamp,
+              let d = try? Data(contentsOf: f), let s = String(data: d, encoding: .utf8) else { return }
+        invStamp = m
+        web.evaluateJavaScript("window.invUpdate&&window.invUpdate(\(s))", completionHandler: nil)
+    }
+    func markInstalled(_ name: String) {
+        let f = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".devhub/instalado.json")
+        var arr = ((try? Data(contentsOf: f)).flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String]) ?? []
+        if !arr.contains(name) { arr.append(name) }
+        if let d = try? JSONSerialization.data(withJSONObject: arr) { try? d.write(to: f) }
+    }
+
+    // ---- Instalar (solo comandos de una lista cerrada, con confirmación del usuario) ----
+    func instAction(_ b: [String: Any]) {
+        guard let kind = b["k"] as? String, let name = b["n"] as? String else { return }
+        let ok = name.range(of: "^[A-Za-z0-9_.-]{1,60}(/[A-Za-z0-9_.-]{1,80})?$", options: .regularExpression) != nil
+        guard ok else { return }
+        var cmd: [String]
+        switch kind {
+        case "skills": cmd = ["npx", "--yes", "skills", "add", name, "-g", "-y"]
+        case "brew": cmd = ["brew", "install", name]
+        default: return
+        }
+        let alert = NSAlert()
+        alert.messageText = "¿Instalar \(name)?"
+        alert.informativeText = "Se ejecutará: \(cmd.joined(separator: " "))\n\nEs código de terceros. Revisa el repositorio antes (autor, última actualización y permisos)."
+        alert.addButton(withTitle: "Instalar")
+        alert.addButton(withTitle: "Cancelar")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/bin/zsh")
+        p.arguments = ["-lc", cmd.map { "'\($0)'" }.joined(separator: " ")]
+        var env = ProcessInfo.processInfo.environment
+        env["PATH"] = "/opt/homebrew/bin:/usr/local/bin:\(NSHomeDirectory())/.local/bin:" + (env["PATH"] ?? "")
+        p.environment = env
+        let pipe = Pipe(); p.standardOutput = pipe; p.standardError = pipe
+        p.terminationHandler = { pr in
+            let d = pipe.fileHandleForReading.readDataToEndOfFile()
+            let tail = String(String(data: d, encoding: .utf8)?.suffix(300) ?? "")
+            if pr.terminationStatus == 0 { DispatchQueue.main.async { self.markInstalled(name) } }
+            let payload: [String: Any] = ["n": name, "ok": pr.terminationStatus == 0, "tail": tail]
+            if let j = try? JSONSerialization.data(withJSONObject: payload), let s = String(data: j, encoding: .utf8) {
+                DispatchQueue.main.async { self.web.evaluateJavaScript("window.instDone&&window.instDone(\(s))", completionHandler: nil) }
+            }
+        }
+        try? p.run()
+    }
+
     func userContentController(_ c: WKUserContentController, didReceive m: WKScriptMessage) {
+        if m.name == "inst" { if let b = m.body as? [String: Any] { instAction(b) }; return }
         if m.name == "dl" { if let b = m.body as? [String: Any] { dlAction(b) }; return }
         guard m.name == "cola", let s = m.body as? String, s.utf8.count < 2_000_000 else { return }
         let dir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".devhub")
