@@ -45,7 +45,11 @@ class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDe
     let rpcPort = 6810
     let secret = UUID().uuidString
     var ariaProc: Process?
-    let dlDir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Downloads/DevHub")
+    var dlDir: URL {
+        let ext = URL(fileURLWithPath: "/Volumes/EXT/Descargas/DevHub")
+        if FileManager.default.fileExists(atPath: "/Volumes/EXT/Descargas") { return ext }
+        return FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Downloads/DevHub")
+    }
 
     func startAria() {
         guard FileManager.default.isExecutableFile(atPath: aria) else { return }
@@ -178,8 +182,9 @@ class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDe
             cmd = ["brew", "install", "--cask", name]
         case "clone":
             guard name.contains("/") else { return }
-            let dest = NSHomeDirectory() + "/DevHub-Repos/" + name.replacingOccurrences(of: "/", with: "__")
-            try? FileManager.default.createDirectory(atPath: NSHomeDirectory() + "/DevHub-Repos", withIntermediateDirectories: true)
+            let base = FileManager.default.fileExists(atPath: "/Volumes/EXT/Sistema/Developer") ? "/Volumes/EXT/Sistema/Developer/DevHub-Repos" : NSHomeDirectory() + "/DevHub-Repos"
+            let dest = base + "/" + name.replacingOccurrences(of: "/", with: "__")
+            try? FileManager.default.createDirectory(atPath: base, withIntermediateDirectories: true)
             cmd = ["git", "clone", "--depth", "1", "https://github.com/" + name + ".git", dest]
         default: return
         }
