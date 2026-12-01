@@ -170,7 +170,12 @@ class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDe
         var cmd: [String]
         switch kind {
         case "skills": cmd = ["npx", "--yes", "skills", "add", name, "-g", "-y"]
-        case "brew": cmd = ["brew", "install", name]
+        case "brew":
+            guard ["act","yt-dlp","jq","ripgrep","fzf","bat","tree","htop","node","python@3.12","gh","aria2","ffmpeg","lazygit","wget","git"].contains(name) else { return }
+            cmd = ["brew", "install", name]
+        case "cask":
+            guard ["visual-studio-code","raycast","rectangle","iterm2","vlc","handbrake","obs","github","notion","figma","discord","spotify","the-unarchiver","appcleaner"].contains(name) else { return }
+            cmd = ["brew", "install", "--cask", name]
         case "clone":
             guard name.contains("/") else { return }
             let dest = NSHomeDirectory() + "/DevHub-Repos/" + name.replacingOccurrences(of: "/", with: "__")
