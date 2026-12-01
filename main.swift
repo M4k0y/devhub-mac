@@ -191,10 +191,29 @@ class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDe
         env["PATH"] = "/opt/homebrew/bin:/usr/local/bin:\(NSHomeDirectory())/.local/bin:" + (env["PATH"] ?? "")
         p.environment = env
         let pipe = Pipe(); p.standardOutput = pipe; p.standardError = pipe
+        final class Box { var s = "" }
+        let box = Box()
+        func send(_ o: [String: Any]) {
+            if let j = try? JSONSerialization.data(withJSONObject: o), let t = String(data: j, encoding: .utf8) {
+                DispatchQueue.main.async { self.web.evaluateJavaScript("window.instProgress&&window.instProgress(\(t))", completionHandler: nil) }
+            }
+        }
+        send(["n": name, "k": kind, "st": "start", "cmd": cmd.joined(separator: " ")])
+        pipe.fileHandleForReading.readabilityHandler = { h in
+            let d = h.availableData
+            guard !d.isEmpty, let t = String(data: d, encoding: .utf8) else { return }
+            box.s += t
+            if box.s.count > 4000 { box.s = String(box.s.suffix(2000)) }
+            let line = t.split(whereSeparator: { $0 == "\n" || $0 == "\r" }).last.map(String.init) ?? ""
+            var pct = -1
+            if let r = line.range(of: "[0-9]{1,3}%", options: .regularExpression) { pct = Int(line[r].dropLast()) ?? -1 }
+            send(["n": name, "st": "run", "line": String(line.prefix(140)), "pct": pct])
+        }
         p.terminationHandler = { pr in
-            let d = pipe.fileHandleForReading.readDataToEndOfFile()
-            let tail = String(String(data: d, encoding: .utf8)?.suffix(300) ?? "")
+            pipe.fileHandleForReading.readabilityHandler = nil
+            let tail = String(box.s.suffix(300))
             if pr.terminationStatus == 0 { DispatchQueue.main.async { self.markInstalled(name) } }
+            send(["n": name, "st": "end", "ok": pr.terminationStatus == 0, "tail": tail])
             let payload: [String: Any] = ["n": name, "ok": pr.terminationStatus == 0, "tail": tail]
             if let j = try? JSONSerialization.data(withJSONObject: payload), let s = String(data: j, encoding: .utf8) {
                 DispatchQueue.main.async { self.web.evaluateJavaScript("window.instDone&&window.instDone(\(s))", completionHandler: nil) }
