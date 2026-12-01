@@ -140,6 +140,28 @@ class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDe
         if let d = try? JSONSerialization.data(withJSONObject: arr) { try? d.write(to: f) }
     }
 
+    func addToQueue(_ item: [String: Any]) {
+        let dir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".devhub")
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let f = dir.appendingPathComponent("cola.json")
+        var arr = ((try? Data(contentsOf: f)).flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [[String: Any]]) ?? []
+        if !arr.contains(where: { ($0["id"] as? String) == (item["id"] as? String) }) { arr.append(item) }
+        if let d = try? JSONSerialization.data(withJSONObject: arr) { try? d.write(to: f) }
+    }
+
+    func application(_ app: NSApplication, open urls: [URL]) {
+        for u in urls where u.scheme == "devhub" {
+            let q = Dictionary(uniqueKeysWithValues: (URLComponents(url: u, resolvingAgainstBaseURL: false)?.queryItems ?? []).compactMap { i in i.value.map { (i.name, $0) } })
+            switch u.host ?? "" {
+            case "install": instAction(["k": q["k"] ?? "", "n": q["n"] ?? ""])
+            case "like":
+                guard let n = q["n"], n.range(of: "^[A-Za-z0-9_.-]{1,60}/[A-Za-z0-9_.-]{1,80}$", options: .regularExpression) != nil else { break }
+                addToQueue(["id": "muro:" + n, "tipo": q["t"] == "idea" ? "idea" : "me gusta", "titulo": n, "texto": String((q["d"] ?? "").prefix(300)), "url": "https://github.com/" + n, "origen": "Extensión", "estado": "nueva"])
+            default: break
+            }
+        }
+    }
+
     // ---- Instalar (solo comandos de una lista cerrada, con confirmación del usuario) ----
     func instAction(_ b: [String: Any]) {
         guard let kind = b["k"] as? String, let name = b["n"] as? String else { return }
@@ -149,6 +171,11 @@ class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDe
         switch kind {
         case "skills": cmd = ["npx", "--yes", "skills", "add", name, "-g", "-y"]
         case "brew": cmd = ["brew", "install", name]
+        case "clone":
+            guard name.contains("/") else { return }
+            let dest = NSHomeDirectory() + "/DevHub-Repos/" + name.replacingOccurrences(of: "/", with: "__")
+            try? FileManager.default.createDirectory(atPath: NSHomeDirectory() + "/DevHub-Repos", withIntermediateDirectories: true)
+            cmd = ["git", "clone", "--depth", "1", "https://github.com/" + name + ".git", dest]
         default: return
         }
         let alert = NSAlert()
@@ -182,7 +209,12 @@ class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDe
         guard m.name == "cola", let s = m.body as? String, s.utf8.count < 2_000_000 else { return }
         let dir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".devhub")
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        try? s.write(to: dir.appendingPathComponent("cola.json"), atomically: true, encoding: .utf8)
+        let f = dir.appendingPathComponent("cola.json")
+        var merged = ((try? Data(contentsOf: f)).flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [[String: Any]]) ?? []
+        let incoming = (s.data(using: .utf8).flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [[String: Any]]) ?? []
+        let have = Set(merged.compactMap { $0["id"] as? String })
+        merged += incoming.filter { !have.contains(($0["id"] as? String) ?? "") }
+        if let d = try? JSONSerialization.data(withJSONObject: merged) { try? d.write(to: f) }
     }
 
     func buildMenu() {
