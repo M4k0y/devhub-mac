@@ -15,6 +15,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDe
         cfg.userContentController.add(self, name: "cola")
         cfg.userContentController.add(self, name: "dl")
         cfg.userContentController.add(self, name: "inst")
+        cfg.userContentController.add(self, name: "sk")
+        cfg.userContentController.add(self, name: "app")
         web = WKWebView(frame: .zero, configuration: cfg)
         web.navigationDelegate = self
         web.uiDelegate = self
@@ -167,19 +169,82 @@ class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDe
     }
 
     // ---- Instalar (solo comandos de una lista cerrada, con confirmación del usuario) ----
+    let brewOK: Set<String> = ["act","aria2","bat","btop","cloc","duf","dust","exiftool","eza","fd","ffmpeg","fluidsynth","fzf","gallery-dl","gh","ghostscript","git","glow","gum","htop","httpie","hyperfine","imagemagick","jq","lazydocker","lazygit","mediainfo","ncdu","neovim","node","ocrmypdf","ollama","pandoc","python@3.12","qpdf","rclone","ripgrep","sox","speedtest-cli","tlrc","tmux","trash","tree","wget","whisper-cpp","yt-dlp","zoxide"]
+    let caskOK: Set<String> = ["aldente","alt-tab","android-studio","anydesk","anythingllm","anytype","appcleaner","appflowy","arc","audacity","avidemux","betterdisplay","bitwarden","blackhole-2ch","blender","brave-browser","bruno","canva","capcut","chatbox","chatgpt","cherry-studio","claude","comfyui","cursor","darktable","db-browser-for-sqlite","dexed","diffusionbee","discord","disk-inventory-x","dolphin","drawio","espanso","figma","freecad","ghostty","gimp","github","google-chrome","gpt4all","grandperspective","hammerspoon","handbrake","heroic","hiddenbar","hydrogen","iina","imageoptim","inkscape","insomnia","iterm2","itsycal","jan","jellyfin","jordanbaird-ice","kap","karabiner-elements","kdenlive","keepassxc","keepingyouawake","keka","kitty","krita","latest","libreoffice","linearmouse","lm-studio","lmms","localsend","logseq","loom","loop","losslesscut","lunacy","maccy","macwhisper","monitorcontrol","moonlight","mos","mpv","msty","musescore","ngrok","notion","notion-calendar","numi","obs","obsidian","ocenaudio","onyx","openemu","openshot-video-editor","orbstack","pearcleaner","pixelorama","plugdata","porting-kit","postman","ppsspp","protonvpn","rawtherapee","raycast","rectangle","retroarch-metal","shotcut","shottr","signal","slack","sonic-visualiser","sourcetree","spotify","stats","steam","subler","sublime-text","surge-xt","swiftbar","tailscale-app","telegram","the-unarchiver","ticktick","upscayl","utm","vcv-rack","visual-studio-code","vlc","warp","wezterm","whatsapp","xld","zed","zoom"]
+
+    // ---- Mis apps: abrir y dejarlas a tu gusto (recetas cerradas, nada que venga de la página) ----
+    let appDirs = ["/Volumes/EXT/Sistema/Aplicaciones", "/Applications", NSHomeDirectory() + "/Applications"]
+    let EXTD = "/Volumes/EXT/Descargas"
+    lazy var recetas: [String: [[String]]] = [
+        "rectangle": [["defaults","write","com.knollsoft.Rectangle","gapSize","-float","6"], ["defaults","write","com.knollsoft.Rectangle","launchOnLogin","-bool","true"], ["defaults","write","com.knollsoft.Rectangle","alternateDefaultShortcuts","-bool","true"]],
+        "maccy": [["defaults","write","org.p0deje.Maccy","historySize","-int","500"]],
+        "iina": [["defaults","write","com.colliderli.iina","resumeLastPosition","-bool","true"], ["defaults","write","com.colliderli.iina","quitWhenNoOpenedWindow","-bool","true"]],
+        "yt-dlp": [["FILE", NSHomeDirectory() + "/.config/yt-dlp/config", "-o \(EXTD)/%(title)s.%(ext)s\n--embed-metadata\n--embed-thumbnail\n--no-mtime\n"]],
+        "gallery-dl": [["FILE", NSHomeDirectory() + "/.config/gallery-dl/config.json", "{\"extractor\": {\"base-directory\": \"\(EXTD)/gallery-dl\"}}\n"]],
+    ]
+    func appJS(_ o: [String: Any]) {
+        if let j = try? JSONSerialization.data(withJSONObject: o), let t = String(data: j, encoding: .utf8) {
+            DispatchQueue.main.async { self.web.evaluateJavaScript("window.appDone&&window.appDone(\(t))", completionHandler: nil) }
+        }
+    }
+    func prep(_ n: String) -> Bool {
+        guard let r = recetas[n] else { return false }
+        for c in r {
+            if c[0] == "FILE" {
+                let u = URL(fileURLWithPath: c[1])
+                if FileManager.default.fileExists(atPath: u.path) { try? FileManager.default.copyItem(atPath: u.path, toPath: u.path + ".antes-devhub") }
+                try? FileManager.default.createDirectory(at: u.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try? c[2].write(to: u, atomically: true, encoding: .utf8)
+            } else {
+                let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/bin/env"); p.arguments = c
+                try? p.run(); p.waitUntilExit()
+            }
+        }
+        return true
+    }
+    func appAction(_ b: [String: Any]) {
+        guard let a = b["a"] as? String, let n = b["n"] as? String,
+              n.range(of: "^[A-Za-z0-9 ._@+-]{1,60}$", options: .regularExpression) != nil, !n.contains("..") else { return }
+        if a == "open" {
+            guard let path = appDirs.map({ $0 + "/" + n + ".app" }).first(where: { FileManager.default.fileExists(atPath: $0) }) else { appJS(["n": n, "ok": false, "msg": "No encuentro \(n).app"]); return }
+            NSWorkspace.shared.open(URL(fileURLWithPath: path)); appJS(["n": n, "ok": true, "msg": "Abierta"])
+        } else if a == "prep" {
+            appJS(["n": n, "ok": prep(n), "msg": "Ajustes aplicados. Si estaba abierta, ciérrala y ábrela."])
+        }
+    }
+
+    // ---- Buscador de skills (skills.sh, búsqueda semántica; la página no puede llamarla por CORS) ----
+    func skSearch(_ b: [String: Any]) {
+        guard let q = b["q"] as? String, !q.isEmpty, q.count <= 200, let id = b["id"] as? Int else { return }
+        var c = URLComponents(string: "https://skills.sh/api/search")!
+        c.queryItems = [URLQueryItem(name: "q", value: q), URLQueryItem(name: "limit", value: "24")]
+        URLSession.shared.dataTask(with: URLRequest(url: c.url!, timeoutInterval: 12)) { d, r, e in
+            var out = "null"
+            if let d = d, (r as? HTTPURLResponse)?.statusCode == 200, (try? JSONSerialization.jsonObject(with: d)) != nil, let t = String(data: d, encoding: .utf8) { out = t }
+            DispatchQueue.main.async { self.web.evaluateJavaScript("window.skResult&&window.skResult(\(id),\(out))", completionHandler: nil) }
+        }.resume()
+    }
     func instAction(_ b: [String: Any]) {
         guard let kind = b["k"] as? String, let name = b["n"] as? String else { return }
-        let ok = name.range(of: "^[A-Za-z0-9_.-]{1,60}(/[A-Za-z0-9_.-]{1,80})?$", options: .regularExpression) != nil
-        guard ok else { return }
+        let pat = kind == "skill1" ? "^[A-Za-z0-9_.-]{1,60}/[A-Za-z0-9_.-]{1,80}/[A-Za-z0-9_.:-]{1,80}$" : "^[A-Za-z0-9_.@-]{1,60}(/[A-Za-z0-9_.-]{1,80})?$"
+        guard name.range(of: pat, options: .regularExpression) != nil, !name.hasPrefix("-"), !name.contains("..") else { return }
         var cmd: [String]
         switch kind {
         case "skills": cmd = ["npx", "--yes", "skills", "add", name, "-g", "-y"]
+        case "skill1":
+            let parts = name.split(separator: "/").map(String.init)
+            cmd = ["npx", "--yes", "skills", "add", parts[0] + "/" + parts[1], "--skill", parts[2], "-g", "-y"]
         case "brew":
-            guard ["act","yt-dlp","jq","ripgrep","fzf","bat","tree","htop","node","python@3.12","gh","aria2","ffmpeg","lazygit","wget","git"].contains(name) else { return }
+            guard brewOK.contains(name) else { return }
             cmd = ["brew", "install", name]
         case "cask":
-            guard ["visual-studio-code","raycast","rectangle","iterm2","vlc","handbrake","obs","github","notion","figma","discord","spotify","the-unarchiver","appcleaner"].contains(name) else { return }
-            cmd = ["brew", "install", "--cask", name]
+            guard caskOK.contains(name) else { return }
+            let appdir = "/Volumes/EXT/Sistema/Aplicaciones"
+            guard FileManager.default.fileExists(atPath: "/Volumes/EXT") else {
+                let a = NSAlert(); a.messageText = "Conecta el disco EXT"; a.informativeText = "Las apps se instalan en \(appdir)."; a.runModal(); return
+            }
+            try? FileManager.default.createDirectory(atPath: appdir, withIntermediateDirectories: true)
+            cmd = ["brew", "install", "--cask", "--appdir=" + appdir, name]
         case "clone":
             guard name.contains("/") else { return }
             let base = FileManager.default.fileExists(atPath: "/Volumes/EXT/Sistema/Developer") ? "/Volumes/EXT/Sistema/Developer/DevHub-Repos" : NSHomeDirectory() + "/DevHub-Repos"
@@ -222,7 +287,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDe
         p.terminationHandler = { pr in
             pipe.fileHandleForReading.readabilityHandler = nil
             let tail = String(box.s.suffix(300))
-            if pr.terminationStatus == 0 { DispatchQueue.main.async { self.markInstalled(name) } }
+            if pr.terminationStatus == 0 { DispatchQueue.main.async { self.markInstalled(name); _ = self.prep(name) } }
             send(["n": name, "st": "end", "ok": pr.terminationStatus == 0, "tail": tail])
             let payload: [String: Any] = ["n": name, "ok": pr.terminationStatus == 0, "tail": tail]
             if let j = try? JSONSerialization.data(withJSONObject: payload), let s = String(data: j, encoding: .utf8) {
@@ -234,6 +299,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDe
 
     func userContentController(_ c: WKUserContentController, didReceive m: WKScriptMessage) {
         if m.name == "inst" { if let b = m.body as? [String: Any] { instAction(b) }; return }
+        if m.name == "app" { if let b = m.body as? [String: Any] { appAction(b) }; return }
+        if m.name == "sk" { if let b = m.body as? [String: Any] { skSearch(b) }; return }
         if m.name == "dl" { if let b = m.body as? [String: Any] { dlAction(b) }; return }
         guard m.name == "cola", let s = m.body as? String, s.utf8.count < 2_000_000 else { return }
         let dir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".devhub")
